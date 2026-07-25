@@ -221,6 +221,7 @@ async function getAllProducts(req, res) {
   let parsedMaxPrice = req.query.maxPrice ? parseFloat(req.query.maxPrice) : null;
   let parsedMinPrice = req.query.minPrice ? parseFloat(req.query.minPrice) : null;
   let parsedCategorySlug = req.query.category || null;
+  const priceRange = req.query.priceRange || req.query.priceRanges || null;
 
   if (rawSearch) {
     const parsed = parseSearchQuery(rawSearch);
@@ -234,6 +235,53 @@ async function getAllProducts(req, res) {
     if (parsed.categorySlug && parsedCategorySlug === null) {
       parsedCategorySlug = parsed.categorySlug;
     }
+  }
+
+  // Multi-choice priceRange parameter support ("under150,150-300,300-500,over500")
+  const RANGE_MAP = {
+    "under150": { min: null, max: 150 },
+    "150-300":  { min: 150,  max: 300 },
+    "300-500":  { min: 300,  max: 500 },
+    "over500":   { min: 500,  max: null }
+  };
+
+  let priceConditions = [];
+  if (priceRange) {
+    const keys = String(priceRange).split(",").map(k => k.trim()).filter(Boolean);
+    for (const key of keys) {
+      const r = RANGE_MAP[key];
+      if (r) {
+        if (r.min !== null && r.max !== null) {
+          priceConditions.push(`(pv.price >= ${r.min} AND pv.price <= ${r.max})`);
+        } else if (r.min !== null) {
+          priceConditions.push(`(pv.price >= ${r.min})`);
+        } else if (r.max !== null) {
+          priceConditions.push(`(pv.price <= ${r.max})`);
+        }
+      }
+    }
+  }
+
+  // Fallback to minPrice / maxPrice query parameters
+  if (priceConditions.length === 0 && (parsedMinPrice !== null || parsedMaxPrice !== null)) {
+    const sub = [];
+    if (parsedMinPrice !== null) sub.push(`pv.price >= ${parsedMinPrice}`);
+    if (parsedMaxPrice !== null) sub.push(`pv.price <= ${parsedMaxPrice}`);
+    if (sub.length > 0) {
+      priceConditions.push(`(${sub.join(" AND ")})`);
+    }
+  }
+
+  let priceFilterClause = "TRUE";
+  if (priceConditions.length > 0) {
+    const variantCond = priceConditions.join(" OR ");
+    const minPriceCond = priceConditions.join(" OR ").replace(/pv\.price/g, "v.min_price");
+    priceFilterClause = `(EXISTS (
+      SELECT 1 FROM product_variants pv
+      WHERE pv.product_id = v.id
+        AND pv.is_active = TRUE
+        AND (${variantCond})
+    ) OR (${minPriceCond}))`;
   }
 
   const inStock  = req.query.inStock      === "true";
@@ -286,15 +334,11 @@ async function getAllProducts(req, res) {
     AND (NOT $3 OR v.total_stock > 0)
     AND (NOT $4 OR v.is_bestseller = TRUE)
     AND (NOT $5 OR v.is_new = TRUE)
-    AND ($6::numeric IS NULL OR v.min_price >= $6)
-    AND ($7::numeric IS NULL OR v.min_price <= $7)
+    AND ${priceFilterClause}
+    AND ($6::numeric IS NULL OR TRUE)
+    AND ($7::numeric IS NULL OR TRUE)
     AND ($8::numeric IS NULL OR v.avg_rating >= $8)
-    AND (NOT $9 OR v.active_offer_id IS NOT NULL OR EXISTS (
-          SELECT 1 FROM product_variants pv
-          WHERE pv.product_id = v.id
-            AND pv.is_active = TRUE
-            AND pv.compare_price > pv.price
-        ))
+    AND (NOT $9 OR v.active_offer_id IS NOT NULL)
     AND ($10::text[] IS NULL OR EXISTS (
           SELECT 1 FROM product_variants pv
           WHERE pv.product_id = v.id
