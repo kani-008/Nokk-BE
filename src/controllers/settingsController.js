@@ -3,9 +3,13 @@ const { invalidateMaintenanceCache } = require("../middleware/maintenance.js");
 
 // settings schema: key TEXT PK, value TEXT NOT NULL, updated_at
 // Auto-cast value: "true"/"false" → boolean, numeric strings → number.
-function castValue(val) {
+// Auto-cast value: "true"/"false" → boolean, numeric strings → number (except IDs/phones/licenses).
+function castValue(key, val) {
   if (val === "true") return true;
   if (val === "false") return false;
+  if (key && typeof key === "string" && (key.toLowerCase().includes("fssai") || key.toLowerCase().includes("phone"))) {
+    return String(val);
+  }
   if (val !== "" && !isNaN(val)) return Number(val);
   return val;
 }
@@ -20,7 +24,7 @@ async function getSettings(req, res) {
   try {
     const result = await db.query(`SELECT key, value FROM settings ORDER BY key ASC`);
     const settings = {};
-    result.rows.forEach(r => { settings[r.key] = castValue(r.value); });
+    result.rows.forEach(r => { settings[r.key] = castValue(r.key, r.value); });
     console.log({ route: "GET /api/settings", status: 200, count: result.rows.length });
     return res.json({ success: true, settings });
   } catch (err) {
@@ -57,6 +61,12 @@ async function updateSettings(req, res) {
       const numVal = Number(value);
       if (isNaN(numVal) || numVal < 0) {
         return res.status(400).json({ success: false, message: "Free Shipping Above (freeShippingThreshold) cannot be negative" });
+      }
+    }
+    if (key === "fssaiLicenseNo" && value) {
+      const strVal = String(value).trim();
+      if (strVal && !/^\d{14}$/.test(strVal)) {
+        return res.status(400).json({ success: false, message: "FSSAI License Number must be exactly 14 numeric digits" });
       }
     }
     if (key === "minOrderValue") {
