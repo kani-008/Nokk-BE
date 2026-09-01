@@ -2,7 +2,10 @@ const bcrypt = require("bcryptjs");
 const { createNotification } = require("./notificationController.js");
 const jwt = require("jsonwebtoken");
 const db = require("../config/db.js");
-const { generateAndSendOtp, verifyOtpHash } = require("../services/whatsappService.js");
+const {
+  generateAndSendOtp,
+  verifyOtpHash,
+} = require("../services/whatsappService.js");
 const { OAuth2Client } = require("google-auth-library");
 
 // ------------------------------------------------------------------
@@ -88,12 +91,10 @@ async function getlogin(req, res) {
       status: 400,
       message: "Email/phone and password are required",
     });
-    return res
-      .status(400)
-      .json({
-        success: false,
-        message: "Email/phone and password are required",
-      });
+    return res.status(400).json({
+      success: false,
+      message: "Email/phone and password are required",
+    });
   }
 
   const identifier = normalizeIdentifier(rawId);
@@ -123,19 +124,24 @@ async function getlogin(req, res) {
         status: 403,
         message: "Account blocked",
       });
-      return res
-        .status(403)
-        .json({
-          success: false,
-          message: "This account has been blocked. Please contact support.",
-        });
+      return res.status(403).json({
+        success: false,
+        message: "This account has been blocked. Please contact support.",
+      });
     }
     if (user.status === "deactivated") {
       const ok = await bcrypt.compare(password, user.password_hash || "");
       if (!ok) {
-        return res.status(401).json({ success: false, message: "Invalid credentials" });
+        return res
+          .status(401)
+          .json({ success: false, message: "Invalid credentials" });
       }
-      console.log({ route: "POST /user-login", identifier, status: 200, message: "DEACTIVATED" });
+      console.log({
+        route: "POST /user-login",
+        identifier,
+        status: 200,
+        message: "DEACTIVATED",
+      });
       return res.json({ success: false, code: "DEACTIVATED", userId: user.id });
     }
 
@@ -337,54 +343,368 @@ async function checkPhone(req, res) {
   const phone = req.body.phone ? String(req.body.phone).trim() : "";
   console.log({ route: "POST /check-phone", phone, status: "checking" });
   if (!phone) {
-    console.log({ route: "POST /check-phone", status: 400, message: "phone is required" });
-    return res.status(400).json({ success: false, message: "phone is required" });
-  }
-
-  try {
-    const result = await db.query("SELECT id FROM users WHERE phone = $1", [phone]);
-    if (result.rows.length > 0) {
-      console.log({ route: "POST /check-phone", phone, status: 409, message: "phone already registered" });
-      return res.status(409).json({ success: false, message: "This phone number is already registered" });
-    }
-    console.log({ route: "POST /check-phone", phone, status: 200, message: "phone available" });
-    return res.json({ success: true, message: "Phone available" });
-  } catch (err) {
-    console.error({ route: "POST /check-phone", phone, status: 500, error: err.message });
-    return res.status(500).json({ success: false, message: "Internal server error" });
-  }
-}
-
-// ── PAUSED: WhatsApp OTP endpoint (registerOtpCreate) ──────────────
-// Meta Business verification is not complete yet. This calls the real
-// WhatsApp Cloud API and will fail against Meta until that's done.
-// Uncomment once Meta approves the WhatsApp Business number.
-/*
-// ==================================================================
-// POST /register-otp   -> registerOtpCreate
-// Body: { phone }
-// Sends a Twilio OTP to a phone that is NOT yet registered.
-// Separate from /otp-create (which is for password-reset and requires
-// the user to already exist).
-// ==================================================================
-async function registerOtpCreate(req, res) {
-  const phone = req.body.phone ? String(req.body.phone).trim() : "";
-  console.log({
-    route: "POST /register-otp",
-    phone,
-    status: "sending registration OTP",
-  });
-  if (!phone) {
+    console.log({
+      route: "POST /check-phone",
+      status: 400,
+      message: "phone is required",
+    });
     return res
       .status(400)
       .json({ success: false, message: "phone is required" });
   }
 
   try {
-    const existing = await db.query("SELECT id FROM users WHERE phone = $1", [phone]);
+    const result = await db.query("SELECT id FROM users WHERE phone = $1", [
+      phone,
+    ]);
+    if (result.rows.length > 0) {
+      console.log({
+        route: "POST /check-phone",
+        phone,
+        status: 409,
+        message: "phone already registered",
+      });
+      return res
+        .status(409)
+        .json({
+          success: false,
+          message: "This phone number is already registered",
+        });
+    }
+    console.log({
+      route: "POST /check-phone",
+      phone,
+      status: 200,
+      message: "phone available",
+    });
+    return res.json({ success: true, message: "Phone available" });
+  } catch (err) {
+    console.error({
+      route: "POST /check-phone",
+      phone,
+      status: 500,
+      error: err.message,
+    });
+    return res
+      .status(500)
+      .json({ success: false, message: "Internal server error" });
+  }
+}
+
+// ==================================================================
+// POST /otp-login-send   -> sendLoginOtp (Quick Login / Passwordless OTP)
+// Body: { phone }
+// Sends 6-digit WhatsApp OTP to phone number
+// ==================================================================
+async function sendLoginOtp(req, res) {
+  const rawPhone = req.body.phone ? String(req.body.phone).trim() : "";
+  const phone = rawPhone.replace(/\D/g, "");
+  console.log({
+    route: "POST /otp-login-send",
+    phone,
+    status: "sending login OTP",
+  });
+  if (!phone || phone.length < 10) {
+    return res
+      .status(400)
+      .json({
+        success: false,
+        message: "Valid 10-digit mobile number is required",
+      });
+  }
+
+  try {
+    const userRes = await db.query(
+      "SELECT id, status FROM users WHERE phone = $1",
+      [phone],
+    );
+    if (userRes.rows.length > 0 && userRes.rows[0].status === "blocked") {
+      return res.status(403).json({
+        success: false,
+        message: "This account has been blocked. Please contact support.",
+      });
+    }
+    const user = userRes.rows[0];
+
+    let otpHash, messageId;
+    try {
+      const result = await generateAndSendOtp(phone);
+      otpHash = result.otpHash;
+      messageId = result.messageId;
+    } catch (sendErr) {
+      console.error({
+        route: "POST /otp-login-send",
+        phone,
+        status: 502,
+        error: sendErr.message,
+      });
+      return res.status(502).json({
+        success: false,
+        message: "Could not send WhatsApp OTP right now. Please try again.",
+      });
+    }
+
+    await db.query("DELETE FROM otp_verifications WHERE phone = $1", [phone]);
+    await db.query(
+      `INSERT INTO otp_verifications (user_id, phone, otp_code, verified, expires_at, session_id)
+       VALUES ($1, $2, $3, FALSE, $4, $5)`,
+      [
+        user ? user.id : null,
+        phone,
+        otpHash,
+        new Date(Date.now() + 10 * 60 * 1000),
+        messageId,
+      ],
+    );
+
+    console.log({
+      route: "POST /otp-login-send",
+      phone,
+      status: 200,
+      message: "OTP sent via WhatsApp",
+    });
+    return res.json({
+      success: true,
+      message: "OTP sent to your WhatsApp number",
+    });
+  } catch (err) {
+    console.error({
+      route: "POST /otp-login-send",
+      phone,
+      status: 500,
+      error: err.message,
+    });
+    return res
+      .status(500)
+      .json({ success: false, message: "Internal server error" });
+  }
+}
+
+// ==================================================================
+// POST /otp-login-verify   -> verifyLoginOtp (Quick Login / Register)
+// Body: { phone, otp, fullName? }
+// Verifies WhatsApp OTP and returns JWT tokens (auto-creates account if new)
+// ==================================================================
+async function verifyLoginOtp(req, res) {
+  const rawPhone = req.body.phone ? String(req.body.phone).trim() : "";
+  const phone = rawPhone.replace(/\D/g, "");
+  const otp = req.body.otp ? String(req.body.otp).trim() : "";
+  const fullName = req.body.fullName ? String(req.body.fullName).trim() : "";
+
+  console.log({
+    route: "POST /otp-login-verify",
+    phone,
+    status: "verifying OTP",
+  });
+  if (!phone || !otp) {
+    return res
+      .status(400)
+      .json({ success: false, message: "Phone and OTP are required" });
+  }
+
+  try {
+    const pendingRow = await db.query(
+      `SELECT id, user_id, otp_code, attempts FROM otp_verifications
+       WHERE phone = $1 AND verified = FALSE AND expires_at > NOW()
+       ORDER BY expires_at DESC LIMIT 1`,
+      [phone],
+    );
+
+    if (!pendingRow.rows.length || !pendingRow.rows[0].otp_code) {
+      return res
+        .status(400)
+        .json({
+          success: false,
+          message: "OTP expired or not found. Please request a new one.",
+        });
+    }
+
+    const row = pendingRow.rows[0];
+    const isValid = await verifyOtpHash(otp, row.otp_code);
+    if (!isValid) {
+      await db.query(
+        "UPDATE otp_verifications SET attempts = COALESCE(attempts, 0) + 1 WHERE id = $1",
+        [row.id],
+      );
+      return res
+        .status(400)
+        .json({
+          success: false,
+          message: "Invalid OTP. Please check the code.",
+        });
+    }
+
+    await db.query("DELETE FROM otp_verifications WHERE phone = $1", [phone]);
+
+    const userRes = await db.query(
+      "SELECT * FROM users WHERE phone = $1 LIMIT 1",
+      [phone],
+    );
+
+    if (userRes.rows.length > 0) {
+      let user = userRes.rows[0];
+      if (user.status === "blocked") {
+        return res
+          .status(403)
+          .json({
+            success: false,
+            message: "This account has been blocked. Please contact support.",
+          });
+      }
+
+      if (user.status === "deactivated") {
+        const reactivateRes = await db.query(
+          "UPDATE users SET status = 'active', phone_verified = TRUE, updated_at = NOW() WHERE id = $1 RETURNING *",
+          [user.id],
+        );
+        user = reactivateRes.rows[0];
+      } else if (!user.phone_verified) {
+        await db.query("UPDATE users SET phone_verified = TRUE WHERE id = $1", [
+          user.id,
+        ]);
+        user.phone_verified = true;
+      }
+
+      const accessToken = signAccessToken(user);
+      const refreshToken = signRefreshToken(user);
+      const expiresAt = new Date(
+        Date.now() + REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000,
+      );
+      await db.query(
+        "INSERT INTO refresh_tokens (user_id, token, expires_at) VALUES ($1, $2, $3)",
+        [user.id, refreshToken, expiresAt],
+      );
+
+      console.log({
+        route: "POST /otp-login-verify",
+        phone,
+        userId: user.id,
+        status: 200,
+        isNewUser: false,
+      });
+      return res.json({
+        success: true,
+        isNewUser: false,
+        message: "Signed in successfully",
+        accessToken,
+        refreshToken,
+        user: publicUser(user),
+      });
+    }
+
+    // New Customer Registration
+    try {
+      const regRes = await db.query(
+        "SELECT value FROM settings WHERE key = 'registrationsEnabled'",
+      );
+      if (regRes.rows.length > 0 && regRes.rows[0].value === "false") {
+        return res
+          .status(403)
+          .json({
+            success: false,
+            message: "New sign-ups are temporarily paused.",
+          });
+      }
+    } catch (e) {
+      // fail open
+    }
+
+    const customerName = fullName || `Customer ${phone.slice(-4)}`;
+    const insertRes = await db.query(
+      `INSERT INTO users (phone, full_name, role, status, phone_verified, auth_provider)
+       VALUES ($1, $2, 'customer', 'active', TRUE, 'phone')
+       RETURNING *`,
+      [phone, customerName],
+    );
+    const newUser = insertRes.rows[0];
+
+    const accessToken = signAccessToken(newUser);
+    const refreshToken = signRefreshToken(newUser);
+    const expiresAt = new Date(
+      Date.now() + REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000,
+    );
+    await db.query(
+      "INSERT INTO refresh_tokens (user_id, token, expires_at) VALUES ($1, $2, $3)",
+      [newUser.id, refreshToken, expiresAt],
+    );
+
+    createNotification({
+      eventType: "new_signup",
+      priority: "low",
+      title: "New Customer Signup (WhatsApp OTP)",
+      message: `${customerName} (${phone}) just registered via WhatsApp OTP`,
+      entityType: "users",
+      entityId: String(newUser.id),
+      link: `/admin/users?highlightUserId=${newUser.id}`,
+    });
+
+    console.log({
+      route: "POST /otp-login-verify",
+      phone,
+      userId: newUser.id,
+      status: 201,
+      isNewUser: true,
+    });
+    return res.status(201).json({
+      success: true,
+      isNewUser: true,
+      message: "Account created and signed in successfully",
+      accessToken,
+      refreshToken,
+      user: publicUser(newUser),
+    });
+  } catch (err) {
+    console.error({
+      route: "POST /otp-login-verify",
+      phone,
+      status: 500,
+      error: err.message,
+    });
+    return res
+      .status(500)
+      .json({ success: false, message: "Internal server error" });
+  }
+}
+
+// ==================================================================
+// POST /register-otp   -> registerOtpCreate
+// Body: { phone }
+// Sends WhatsApp OTP to a phone that is NOT yet registered.
+// ==================================================================
+async function registerOtpCreate(req, res) {
+  const rawPhone = req.body.phone ? String(req.body.phone).trim() : "";
+  const phone = rawPhone.replace(/\D/g, "");
+  console.log({
+    route: "POST /register-otp",
+    phone,
+    status: "sending registration OTP",
+  });
+  if (!phone || phone.length < 10) {
+    return res
+      .status(400)
+      .json({
+        success: false,
+        message: "Valid 10-digit mobile number is required",
+      });
+  }
+
+  try {
+    const existing = await db.query("SELECT id FROM users WHERE phone = $1", [
+      phone,
+    ]);
     if (existing.rows.length > 0) {
-      console.log({ route: "POST /register-otp", phone, status: 409, message: "phone already registered" });
-      return res.status(409).json({ success: false, message: "This phone number is already registered" });
+      console.log({
+        route: "POST /register-otp",
+        phone,
+        status: 409,
+        message: "phone already registered",
+      });
+      return res
+        .status(409)
+        .json({
+          success: false,
+          message: "This phone number is already registered",
+        });
     }
 
     let otpHash, messageId;
@@ -393,54 +713,67 @@ async function registerOtpCreate(req, res) {
       otpHash = result.otpHash;
       messageId = result.messageId;
     } catch (sendErr) {
-      console.error({ route: "POST /register-otp", phone, status: 502, error: sendErr.message });
-      return res.status(502).json({ success: false, message: "Could not send OTP right now. Please try again." });
+      console.error({
+        route: "POST /register-otp",
+        phone,
+        status: 502,
+        error: sendErr.message,
+      });
+      return res
+        .status(502)
+        .json({
+          success: false,
+          message:
+            "Could not send OTP to WhatsApp right now. Please try again.",
+        });
     }
 
     await db.query(
       "DELETE FROM otp_verifications WHERE phone = $1 AND user_id IS NULL",
-      [phone]
+      [phone],
     );
     await db.query(
       `INSERT INTO otp_verifications (user_id, phone, otp_code, verified, expires_at, session_id)
        VALUES (NULL, $1, $2, FALSE, $3, $4)`,
-      [phone, otpHash, new Date(Date.now() + 10 * 60 * 1000), messageId]
+      [phone, otpHash, new Date(Date.now() + 10 * 60 * 1000), messageId],
     );
 
-    console.log({ route: "POST /register-otp", phone, status: 200, message: "OTP sent via WhatsApp" });
-    return res.json({ success: true, message: "OTP sent" });
+    console.log({
+      route: "POST /register-otp",
+      phone,
+      status: 200,
+      message: "OTP sent via WhatsApp",
+    });
+    return res.json({ success: true, message: "OTP sent to WhatsApp" });
   } catch (err) {
-    console.error({ route: "POST /register-otp", phone, status: 500, error: err.message });
+    console.error({
+      route: "POST /register-otp",
+      phone,
+      status: 500,
+      error: err.message,
+    });
     return res
       .status(500)
       .json({ success: false, message: "Internal server error" });
   }
 }
-*/
 
-// ── PAUSED: WhatsApp OTP endpoint (otpgenerate) ──────────────
-// Meta Business verification is not complete yet. This calls the real
-// WhatsApp Cloud API and will fail against Meta until that's done.
-// Uncomment once Meta approves the WhatsApp Business number.
-/*
 // ==================================================================
 // POST /otp-create   -> otpgenerate
 // Body: { phone }
-// Triggers Twilio Verify to generate and SMS the OTP to the user.
-// Requires the phone to already have an account (password-reset flow).
+// Sends WhatsApp OTP for password-reset.
 // ==================================================================
 async function otpgenerate(req, res) {
-  const phone = req.body.phone ? String(req.body.phone).trim() : "";
+  const rawPhone = req.body.phone ? String(req.body.phone).trim() : "";
+  const phone = rawPhone.replace(/\D/g, "");
   console.log({ route: "POST /otp-create", phone, status: "generating OTP" });
-  if (!phone) {
-    console.log({
-      route: "POST /otp-create",
-      status: 400,
-      message: "phone is required",
-    });
+  if (!phone || phone.length < 10) {
     return res
       .status(400)
-      .json({ success: false, message: "phone is required" });
+      .json({
+        success: false,
+        message: "Valid 10-digit mobile number is required",
+      });
   }
 
   try {
@@ -454,12 +787,10 @@ async function otpgenerate(req, res) {
         status: 404,
         message: "No account found with this phone number",
       });
-      return res
-        .status(404)
-        .json({
-          success: false,
-          message: "No account found with this phone number",
-        });
+      return res.status(404).json({
+        success: false,
+        message: "No account found with this phone number",
+      });
     }
     const userId = userRes.rows[0].id;
 
@@ -469,15 +800,34 @@ async function otpgenerate(req, res) {
       otpHash = result.otpHash;
       messageId = result.messageId;
     } catch (sendErr) {
-      console.error({ route: "POST /otp-create", phone, status: 502, error: sendErr.message });
-      return res.status(502).json({ success: false, message: "Could not send OTP right now. Please try again." });
+      console.error({
+        route: "POST /otp-create",
+        phone,
+        status: 502,
+        error: sendErr.message,
+      });
+      return res
+        .status(502)
+        .json({
+          success: false,
+          message:
+            "Could not send OTP to WhatsApp right now. Please try again.",
+        });
     }
 
-    await db.query("DELETE FROM otp_verifications WHERE user_id = $1", [userId]);
+    await db.query("DELETE FROM otp_verifications WHERE user_id = $1", [
+      userId,
+    ]);
     await db.query(
       `INSERT INTO otp_verifications (user_id, phone, otp_code, verified, expires_at, session_id)
        VALUES ($1, $2, $3, FALSE, $4, $5)`,
-      [userId, phone, otpHash, new Date(Date.now() + 10 * 60 * 1000), messageId]
+      [
+        userId,
+        phone,
+        otpHash,
+        new Date(Date.now() + 10 * 60 * 1000),
+        messageId,
+      ],
     );
 
     console.log({
@@ -486,7 +836,7 @@ async function otpgenerate(req, res) {
       status: 200,
       message: "WhatsApp OTP sent",
     });
-    return res.json({ success: true, message: "OTP sent" });
+    return res.json({ success: true, message: "OTP sent to WhatsApp" });
   } catch (err) {
     console.error({
       route: "POST /otp-create",
@@ -499,84 +849,74 @@ async function otpgenerate(req, res) {
       .json({ success: false, message: "Internal server error" });
   }
 }
-*/
 
-// ── PAUSED: WhatsApp OTP endpoint (otpverify) ──────────────
-// Meta Business verification is not complete yet. This calls the real
-// WhatsApp Cloud API and will fail against Meta until that's done.
-// Uncomment once Meta approves the WhatsApp Business number.
-/*
 // ==================================================================
 // POST /otp-verify   -> otpverify
 // Body: { phone, otp }
-// Checks the OTP via Twilio Verify, then records a verified session in
-// the DB so /reset-password can proceed.
+// Verifies the OTP and marks session verified for password reset or registration
 // ==================================================================
 async function otpverify(req, res) {
-  const phone = req.body.phone ? String(req.body.phone).trim() : "";
+  const rawPhone = req.body.phone ? String(req.body.phone).trim() : "";
+  const phone = rawPhone.replace(/\D/g, "");
   const otp = req.body.otp ? String(req.body.otp).trim() : "";
   console.log({ route: "POST /otp-verify", phone, status: "verifying OTP" });
 
   if (!phone || !otp) {
-    console.log({
-      route: "POST /otp-verify",
-      phone,
-      status: 400,
-      message: "phone and otp are required",
-    });
     return res
       .status(400)
-      .json({ success: false, message: "phone and otp are required" });
+      .json({ success: false, message: "Phone and OTP are required" });
   }
 
   try {
     const userRes = await db.query("SELECT id FROM users WHERE phone = $1", [
       phone,
     ]);
-    if (userRes.rows.length === 0) {
+    const userId = userRes.rows.length > 0 ? userRes.rows[0].id : null;
+
+    const pendingRow = await db.query(
+      `SELECT id, otp_code FROM otp_verifications
+       WHERE phone = $1 AND verified = FALSE AND expires_at > NOW()
+       ORDER BY expires_at DESC LIMIT 1`,
+      [phone],
+    );
+    if (!pendingRow.rows.length || !pendingRow.rows[0].otp_code) {
       console.log({
         route: "POST /otp-verify",
         phone,
         status: 400,
-        message: "No account found",
+        message: "OTP session not found or expired",
+      });
+      return res
+        .status(400)
+        .json({
+          success: false,
+          message: "OTP expired or not found. Please request a new one.",
+        });
+    }
+    const isValid = await verifyOtpHash(otp, pendingRow.rows[0].otp_code);
+    if (!isValid) {
+      console.log({
+        route: "POST /otp-verify",
+        phone,
+        status: 400,
+        message: "OTP mismatch",
       });
       return res
         .status(400)
         .json({ success: false, message: "Invalid or expired OTP" });
     }
-    const user = userRes.rows[0];
 
-    const pendingRow = await db.query(
-      `SELECT otp_code FROM otp_verifications
-       WHERE user_id = $1 AND verified = FALSE AND expires_at > NOW()
-       ORDER BY expires_at DESC LIMIT 1`,
-      [user.id]
-    );
-    if (!pendingRow.rows.length || !pendingRow.rows[0].otp_code) {
-      console.log({ route: "POST /otp-verify", phone, status: 400, message: "OTP session not found or expired" });
-      return res.status(400).json({ success: false, message: "OTP expired or not found. Please request a new one." });
-    }
-    const isValid = await verifyOtpHash(otp, pendingRow.rows[0].otp_code);
-    if (!isValid) {
-      console.log({ route: "POST /otp-verify", phone, status: 400, message: "OTP mismatch" });
-      return res.status(400).json({ success: false, message: "Invalid or expired OTP" });
-    }
-
-    // Write a verified record so /reset-password has a DB gate to check.
-    // Clear any old sessions first so only this one is valid.
-    await db.query("DELETE FROM otp_verifications WHERE user_id = $1", [
-      user.id,
-    ]);
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 min to reset password
+    await db.query("DELETE FROM otp_verifications WHERE phone = $1", [phone]);
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 min valid
     await db.query(
       "INSERT INTO otp_verifications (user_id, phone, otp_code, verified, expires_at) VALUES ($1, $2, $3, TRUE, $4)",
-      [user.id, phone, pendingRow.rows[0].otp_code, expiresAt],
+      [userId, phone, pendingRow.rows[0].otp_code, expiresAt],
     );
 
     console.log({ route: "POST /otp-verify", phone, status: 200 });
     return res.json({
       success: true,
-      message: "OTP verified. You can now set a new password.",
+      message: "OTP verified successfully.",
     });
   } catch (err) {
     console.error({
@@ -590,7 +930,6 @@ async function otpverify(req, res) {
       .json({ success: false, message: "Internal server error" });
   }
 }
-*/
 
 // ==================================================================
 // POST /reset-password   -> setpassword
@@ -724,24 +1063,49 @@ async function register(req, res) {
 
   // Check registrationsEnabled setting — default true (fail open if setting absent)
   try {
-    const regRes = await db.query("SELECT value FROM settings WHERE key = 'registrationsEnabled'");
+    const regRes = await db.query(
+      "SELECT value FROM settings WHERE key = 'registrationsEnabled'",
+    );
     if (regRes.rows.length > 0 && regRes.rows[0].value === "false") {
-      console.log({ route: "POST /register", status: 403, message: "Registrations disabled by admin" });
-      return res.status(403).json({ success: false, message: "New sign-ups are temporarily paused. Please try again later." });
+      console.log({
+        route: "POST /register",
+        status: 403,
+        message: "Registrations disabled by admin",
+      });
+      return res
+        .status(403)
+        .json({
+          success: false,
+          message:
+            "New sign-ups are temporarily paused. Please try again later.",
+        });
     }
   } catch (settingErr) {
-    console.error({ route: "POST /register", message: "Failed to read registrationsEnabled setting", error: settingErr.message });
+    console.error({
+      route: "POST /register",
+      message: "Failed to read registrationsEnabled setting",
+      error: settingErr.message,
+    });
     // Fail open — if we can't read the setting, allow registration
   }
 
   if (fullName && String(fullName).trim().length > 100) {
-    return res.status(400).json({ success: false, message: "Name must be 100 characters or fewer" });
+    return res
+      .status(400)
+      .json({
+        success: false,
+        message: "Name must be 100 characters or fewer",
+      });
   }
   if (phone && String(phone).trim().length > 15) {
-    return res.status(400).json({ success: false, message: "Invalid phone number" });
+    return res
+      .status(400)
+      .json({ success: false, message: "Invalid phone number" });
   }
   if (email && String(email).trim().length > 254) {
-    return res.status(400).json({ success: false, message: "Invalid email address" });
+    return res
+      .status(400)
+      .json({ success: false, message: "Invalid email address" });
   }
 
   if (!fullName || !password || !phone) {
@@ -750,12 +1114,10 @@ async function register(req, res) {
       status: 400,
       message: "fullName, phone and password are required",
     });
-    return res
-      .status(400)
-      .json({
-        success: false,
-        message: "fullName, phone and password are required",
-      });
+    return res.status(400).json({
+      success: false,
+      message: "fullName, phone and password are required",
+    });
   }
   if (email && !isEmail(email)) {
     console.log({
@@ -789,12 +1151,10 @@ async function register(req, res) {
         status: 409,
         message: "Account already exists",
       });
-      return res
-        .status(409)
-        .json({
-          success: false,
-          message: "An account with this email or phone already exists",
-        });
+      return res.status(409).json({
+        success: false,
+        message: "An account with this email or phone already exists",
+      });
     }
 
     /* --- Temporarily disabled for both dev and production until WhatsApp OTP is ready ---
@@ -826,7 +1186,11 @@ async function register(req, res) {
       console.warn({ route: "POST /register", phone: normalizedPhone, message: "OTP verification SKIPPED (dev mode)" });
     }
     ------------------------------------------------------------------------------------- */
-    console.warn({ route: "POST /register", phone: normalizedPhone, message: "OTP verification SKIPPED (temporary bypass)" });
+    console.warn({
+      route: "POST /register",
+      phone: normalizedPhone,
+      message: "OTP verification SKIPPED (temporary bypass)",
+    });
 
     const passwordHash = await bcrypt.hash(password, 10);
     const result = await db.query(
@@ -891,33 +1255,54 @@ async function register(req, res) {
 async function reactivate(req, res) {
   const { identifier: rawId, password } = req.body;
   if (!rawId || !password) {
-    return res.status(400).json({ success: false, message: "identifier and password are required" });
+    return res
+      .status(400)
+      .json({
+        success: false,
+        message: "identifier and password are required",
+      });
   }
   const identifier = normalizeIdentifier(rawId);
   try {
     const result = await db.query(
       "SELECT * FROM users WHERE (email = $1 OR phone = $1) AND status = 'deactivated' LIMIT 1",
-      [identifier]
+      [identifier],
     );
     if (result.rows.length === 0) {
-      return res.status(404).json({ success: false, message: "No deactivated account found with those credentials" });
+      return res
+        .status(404)
+        .json({
+          success: false,
+          message: "No deactivated account found with those credentials",
+        });
     }
     const user = result.rows[0];
     const ok = await bcrypt.compare(password, user.password_hash || "");
     if (!ok) {
-      return res.status(401).json({ success: false, message: "Invalid credentials" });
+      return res
+        .status(401)
+        .json({ success: false, message: "Invalid credentials" });
     }
-    await db.query("UPDATE users SET status = 'active', updated_at = NOW() WHERE id = $1", [user.id]);
+    await db.query(
+      "UPDATE users SET status = 'active', updated_at = NOW() WHERE id = $1",
+      [user.id],
+    );
 
     const accessToken = signAccessToken({ ...user, status: "active" });
     const refreshToken = signRefreshToken(user);
-    const expiresAt = new Date(Date.now() + REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000);
+    const expiresAt = new Date(
+      Date.now() + REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000,
+    );
     await db.query(
       "INSERT INTO refresh_tokens (user_id, token, expires_at) VALUES ($1, $2, $3)",
-      [user.id, refreshToken, expiresAt]
+      [user.id, refreshToken, expiresAt],
     );
 
-    console.log({ route: "POST /auth/reactivate", userId: user.id, status: 200 });
+    console.log({
+      route: "POST /auth/reactivate",
+      userId: user.id,
+      status: 200,
+    });
     return res.json({
       success: true,
       message: "Account reactivated successfully",
@@ -926,8 +1311,14 @@ async function reactivate(req, res) {
       user: publicUser({ ...user, status: "active" }),
     });
   } catch (err) {
-    console.error({ route: "POST /auth/reactivate", status: 500, error: err.message });
-    return res.status(500).json({ success: false, message: "Internal server error" });
+    console.error({
+      route: "POST /auth/reactivate",
+      status: 500,
+      error: err.message,
+    });
+    return res
+      .status(500)
+      .json({ success: false, message: "Internal server error" });
   }
 }
 
@@ -953,29 +1344,53 @@ async function verifyGoogleIdToken(credential) {
 // ==================================================================
 async function googleLogin(req, res) {
   const { credential } = req.body;
-  console.log({ route: "POST /google-login", status: "verifying Google credential" });
+  console.log({
+    route: "POST /google-login",
+    status: "verifying Google credential",
+  });
 
   if (!credential) {
-    return res.status(400).json({ success: false, message: "credential is required" });
+    return res
+      .status(400)
+      .json({ success: false, message: "credential is required" });
   }
 
   let payload;
   try {
     payload = await verifyGoogleIdToken(credential);
   } catch (err) {
-    console.log({ route: "POST /google-login", status: 401, message: "Google token verification failed", error: err.message });
-    return res.status(401).json({ success: false, message: "Invalid Google token" });
+    console.log({
+      route: "POST /google-login",
+      status: 401,
+      message: "Google token verification failed",
+      error: err.message,
+    });
+    return res
+      .status(401)
+      .json({ success: false, message: "Invalid Google token" });
   }
 
   if (payload.email_verified !== true) {
-    console.log({ route: "POST /google-login", status: 401, message: "Google email not verified" });
-    return res.status(401).json({ success: false, message: "Google account email is not verified" });
+    console.log({
+      route: "POST /google-login",
+      status: 401,
+      message: "Google email not verified",
+    });
+    return res
+      .status(401)
+      .json({
+        success: false,
+        message: "Google account email is not verified",
+      });
   }
 
   const email = String(payload.email).trim().toLowerCase();
 
   try {
-    const result = await db.query("SELECT * FROM users WHERE email = $1 LIMIT 1", [email]);
+    const result = await db.query(
+      "SELECT * FROM users WHERE email = $1 LIMIT 1",
+      [email],
+    );
 
     if (result.rows.length === 0) {
       // CASE A — no account yet: create one and sign in.
@@ -990,7 +1405,9 @@ async function googleLogin(req, res) {
 
       const accessToken = signAccessToken(user);
       const refreshToken = signRefreshToken(user);
-      const expiresAt = new Date(Date.now() + REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000);
+      const expiresAt = new Date(
+        Date.now() + REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000,
+      );
       await db.query(
         "INSERT INTO refresh_tokens (user_id, token, expires_at) VALUES ($1, $2, $3)",
         [user.id, refreshToken, expiresAt],
@@ -1006,7 +1423,13 @@ async function googleLogin(req, res) {
         link: `/admin/users?highlightUserId=${user.id}`,
       });
 
-      console.log({ route: "POST /google-login", email, userId: user.id, status: 200, message: "New Google account created" });
+      console.log({
+        route: "POST /google-login",
+        email,
+        userId: user.id,
+        status: 200,
+        message: "New Google account created",
+      });
       return res.status(200).json({
         success: true,
         message: "Signed in successfully",
@@ -1019,8 +1442,18 @@ async function googleLogin(req, res) {
     const user = result.rows[0];
 
     if (user.status === "blocked") {
-      console.log({ route: "POST /google-login", email, status: 403, message: "Account blocked" });
-      return res.status(403).json({ success: false, message: "This account has been blocked. Please contact support." });
+      console.log({
+        route: "POST /google-login",
+        email,
+        status: 403,
+        message: "Account blocked",
+      });
+      return res
+        .status(403)
+        .json({
+          success: false,
+          message: "This account has been blocked. Please contact support.",
+        });
     }
 
     if (user.status === "deactivated") {
@@ -1035,13 +1468,21 @@ async function googleLogin(req, res) {
         const reactivatedUser = reactivateRes.rows[0];
         const accessToken = signAccessToken(reactivatedUser);
         const refreshToken = signRefreshToken(reactivatedUser);
-        const expiresAt = new Date(Date.now() + REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000);
+        const expiresAt = new Date(
+          Date.now() + REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000,
+        );
         await db.query(
           "INSERT INTO refresh_tokens (user_id, token, expires_at) VALUES ($1, $2, $3)",
           [reactivatedUser.id, refreshToken, expiresAt],
         );
 
-        console.log({ route: "POST /google-login", email, userId: reactivatedUser.id, status: 200, message: "Reactivated Google-only account transparently" });
+        console.log({
+          route: "POST /google-login",
+          email,
+          userId: reactivatedUser.id,
+          status: 200,
+          message: "Reactivated Google-only account transparently",
+        });
         return res.status(200).json({
           success: true,
           message: "Signed in successfully",
@@ -1054,21 +1495,35 @@ async function googleLogin(req, res) {
       // Email/password account: reactivation still requires the password,
       // so surface DEACTIVATED and let the frontend collect it via
       // /auth/google-link-confirm (which reactivates on a successful match).
-      console.log({ route: "POST /google-login", email, status: 200, message: "DEACTIVATED" });
-      return res.status(200).json({ success: false, code: "DEACTIVATED", userId: user.id });
+      console.log({
+        route: "POST /google-login",
+        email,
+        status: 200,
+        message: "DEACTIVATED",
+      });
+      return res
+        .status(200)
+        .json({ success: false, code: "DEACTIVATED", userId: user.id });
     }
 
     if (user.auth_provider === "google") {
       // CASE D — returning Google user.
       const accessToken = signAccessToken(user);
       const refreshToken = signRefreshToken(user);
-      const expiresAt = new Date(Date.now() + REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000);
+      const expiresAt = new Date(
+        Date.now() + REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000,
+      );
       await db.query(
         "INSERT INTO refresh_tokens (user_id, token, expires_at) VALUES ($1, $2, $3)",
         [user.id, refreshToken, expiresAt],
       );
 
-      console.log({ route: "POST /google-login", email, userId: user.id, status: 200 });
+      console.log({
+        route: "POST /google-login",
+        email,
+        userId: user.id,
+        status: 200,
+      });
       return res.status(200).json({
         success: true,
         message: "Signed in successfully",
@@ -1079,11 +1534,26 @@ async function googleLogin(req, res) {
     }
 
     // CASE E — email/password account with the same email: confirm identity first.
-    console.log({ route: "POST /google-login", email, userId: user.id, status: 200, message: "NEEDS_PASSWORD_CONFIRM" });
-    return res.status(200).json({ success: false, code: "NEEDS_PASSWORD_CONFIRM" });
+    console.log({
+      route: "POST /google-login",
+      email,
+      userId: user.id,
+      status: 200,
+      message: "NEEDS_PASSWORD_CONFIRM",
+    });
+    return res
+      .status(200)
+      .json({ success: false, code: "NEEDS_PASSWORD_CONFIRM" });
   } catch (err) {
-    console.error({ route: "POST /google-login", email, status: 500, error: err.message });
-    return res.status(500).json({ success: false, message: "Internal server error" });
+    console.error({
+      route: "POST /google-login",
+      email,
+      status: 500,
+      error: err.message,
+    });
+    return res
+      .status(500)
+      .json({ success: false, message: "Internal server error" });
   }
 }
 
@@ -1095,45 +1565,93 @@ async function googleLogin(req, res) {
 // ==================================================================
 async function googleLinkConfirm(req, res) {
   const { credential, password } = req.body;
-  console.log({ route: "POST /google-link-confirm", status: "verifying Google credential" });
+  console.log({
+    route: "POST /google-link-confirm",
+    status: "verifying Google credential",
+  });
 
   if (!credential || !password) {
-    return res.status(400).json({ success: false, message: "credential and password are required" });
+    return res
+      .status(400)
+      .json({
+        success: false,
+        message: "credential and password are required",
+      });
   }
 
   let payload;
   try {
     payload = await verifyGoogleIdToken(credential);
   } catch (err) {
-    console.log({ route: "POST /google-link-confirm", status: 401, message: "Google token verification failed", error: err.message });
-    return res.status(401).json({ success: false, message: "Invalid Google token" });
+    console.log({
+      route: "POST /google-link-confirm",
+      status: 401,
+      message: "Google token verification failed",
+      error: err.message,
+    });
+    return res
+      .status(401)
+      .json({ success: false, message: "Invalid Google token" });
   }
 
   if (payload.email_verified !== true) {
-    console.log({ route: "POST /google-link-confirm", status: 401, message: "Google email not verified" });
-    return res.status(401).json({ success: false, message: "Invalid credentials" });
+    console.log({
+      route: "POST /google-link-confirm",
+      status: 401,
+      message: "Google email not verified",
+    });
+    return res
+      .status(401)
+      .json({ success: false, message: "Invalid credentials" });
   }
 
   const email = String(payload.email).trim().toLowerCase();
 
   try {
-    const result = await db.query("SELECT * FROM users WHERE email = $1 LIMIT 1", [email]);
+    const result = await db.query(
+      "SELECT * FROM users WHERE email = $1 LIMIT 1",
+      [email],
+    );
     if (result.rows.length === 0) {
-      console.log({ route: "POST /google-link-confirm", email, status: 401, message: "Invalid credentials" });
-      return res.status(401).json({ success: false, message: "Invalid credentials" });
+      console.log({
+        route: "POST /google-link-confirm",
+        email,
+        status: 401,
+        message: "Invalid credentials",
+      });
+      return res
+        .status(401)
+        .json({ success: false, message: "Invalid credentials" });
     }
 
     const user = result.rows[0];
 
     if (user.status === "blocked") {
-      console.log({ route: "POST /google-link-confirm", email, status: 403, message: "Account blocked" });
-      return res.status(403).json({ success: false, message: "This account has been blocked. Please contact support." });
+      console.log({
+        route: "POST /google-link-confirm",
+        email,
+        status: 403,
+        message: "Account blocked",
+      });
+      return res
+        .status(403)
+        .json({
+          success: false,
+          message: "This account has been blocked. Please contact support.",
+        });
     }
 
     const ok = await bcrypt.compare(password, user.password_hash || "");
     if (!ok) {
-      console.log({ route: "POST /google-link-confirm", email, status: 401, message: "Invalid credentials" });
-      return res.status(401).json({ success: false, message: "Invalid credentials" });
+      console.log({
+        route: "POST /google-link-confirm",
+        email,
+        status: 401,
+        message: "Invalid credentials",
+      });
+      return res
+        .status(401)
+        .json({ success: false, message: "Invalid credentials" });
     }
 
     let user2 = user;
@@ -1157,13 +1675,20 @@ async function googleLinkConfirm(req, res) {
 
     const accessToken = signAccessToken(user2);
     const refreshToken = signRefreshToken(user2);
-    const expiresAt = new Date(Date.now() + REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000);
+    const expiresAt = new Date(
+      Date.now() + REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000,
+    );
     await db.query(
       "INSERT INTO refresh_tokens (user_id, token, expires_at) VALUES ($1, $2, $3)",
       [user2.id, refreshToken, expiresAt],
     );
 
-    console.log({ route: "POST /google-link-confirm", email, userId: user2.id, status: 200 });
+    console.log({
+      route: "POST /google-link-confirm",
+      email,
+      userId: user2.id,
+      status: 200,
+    });
     return res.status(200).json({
       success: true,
       message: "Signed in successfully",
@@ -1172,18 +1697,27 @@ async function googleLinkConfirm(req, res) {
       user: publicUser(user2),
     });
   } catch (err) {
-    console.error({ route: "POST /google-link-confirm", email, status: 500, error: err.message });
-    return res.status(500).json({ success: false, message: "Internal server error" });
+    console.error({
+      route: "POST /google-link-confirm",
+      email,
+      status: 500,
+      error: err.message,
+    });
+    return res
+      .status(500)
+      .json({ success: false, message: "Internal server error" });
   }
 }
 
 module.exports = {
   getlogin,
+  sendLoginOtp,
+  verifyLoginOtp,
   register,
   checkPhone,
-  // registerOtpCreate, // PAUSED — Meta not ready, restore when approved
-  // otpgenerate,       // PAUSED — Meta not ready, restore when approved
-  // otpverify,         // PAUSED — Meta not ready, restore when approved
+  registerOtpCreate,
+  otpgenerate,
+  otpverify,
   setpassword,
   refreshAccessToken,
   logout,

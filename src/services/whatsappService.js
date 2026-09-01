@@ -4,7 +4,9 @@ const bcrypt = require("bcryptjs");
 
 const WHATSAPP_PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID;
 const WHATSAPP_ACCESS_TOKEN = process.env.WHATSAPP_ACCESS_TOKEN;
-const OTP_TEMPLATE = process.env.WHATSAPP_OTP_TEMPLATE;
+const OTP_TEMPLATE = process.env.WHATSAPP_OTP_TEMPLATE || process.env.WHATSAPP_OTP_TEMPLATE_NAME || "nokk_login_otp";
+const WHATSAPP_API_VERSION = process.env.WHATSAPP_API_VERSION || "v21.0";
+const WHATSAPP_OTP_LANGUAGE = process.env.WHATSAPP_OTP_LANGUAGE || "en";
 
 if (!WHATSAPP_PHONE_NUMBER_ID || !WHATSAPP_ACCESS_TOKEN) {
   throw new Error(
@@ -12,7 +14,7 @@ if (!WHATSAPP_PHONE_NUMBER_ID || !WHATSAPP_ACCESS_TOKEN) {
   );
 }
 
-const WHATSAPP_API_URL = `https://graph.facebook.com/v25.0/${WHATSAPP_PHONE_NUMBER_ID}/messages`;
+const WHATSAPP_API_URL = `https://graph.facebook.com/${WHATSAPP_API_VERSION}/${WHATSAPP_PHONE_NUMBER_ID}/messages`;
 
 /**
  * Normalizes a phone number to E.164 without '+'
@@ -37,9 +39,9 @@ async function sendWhatsAppTemplate(toPhone, otp) {
   const normalizedPhone = normalizePhoneNumber(toPhone);
 
   if (process.env.NODE_ENV !== "production") {
-    console.log(`[WhatsApp Service] Sending template message to ${normalizedPhone} with OTP: "${otp}"`);
+    console.log(`[WhatsApp Service] Sending template '${OTP_TEMPLATE}' (${WHATSAPP_OTP_LANGUAGE}) to ${normalizedPhone} with OTP: "${otp}"`);
   } else {
-    console.log(`[WhatsApp Service] Sending template message to ${normalizedPhone}`);
+    console.log(`[WhatsApp Service] Sending template '${OTP_TEMPLATE}' to ${normalizedPhone}`);
   }
 
   try {
@@ -52,11 +54,22 @@ async function sendWhatsAppTemplate(toPhone, otp) {
         template: {
           name: OTP_TEMPLATE,
           language: {
-            code: "en_US",
+            code: WHATSAPP_OTP_LANGUAGE,
           },
           components: [
             {
               type: "body",
+              parameters: [
+                {
+                  type: "text",
+                  text: String(otp),
+                },
+              ],
+            },
+            {
+              type: "button",
+              sub_type: "url",
+              index: "0",
               parameters: [
                 {
                   type: "text",
@@ -81,6 +94,48 @@ async function sendWhatsAppTemplate(toPhone, otp) {
     }
     return messageId;
   } catch (error) {
+    // If template has only body component and no button, fallback to body-only component
+    if (error.response?.data?.error?.code === 132000 || error.response?.data?.error?.message?.includes("button")) {
+      try {
+        console.warn("[WhatsApp Service] Retrying with body-only component format...");
+        const fallbackRes = await axios.post(
+          WHATSAPP_API_URL,
+          {
+            messaging_product: "whatsapp",
+            to: normalizedPhone,
+            type: "template",
+            template: {
+              name: OTP_TEMPLATE,
+              language: {
+                code: WHATSAPP_OTP_LANGUAGE,
+              },
+              components: [
+                {
+                  type: "body",
+                  parameters: [
+                    {
+                      type: "text",
+                      text: String(otp),
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+          {
+            headers: {
+              Authorization: `Bearer ${WHATSAPP_ACCESS_TOKEN}`,
+              "Content-Type": "application/json",
+            },
+          }
+        );
+        const fallbackMsgId = fallbackRes.data?.messages?.[0]?.id;
+        if (fallbackMsgId) return fallbackMsgId;
+      } catch (fbErr) {
+        console.error("[WhatsApp Service Error] Fallback also failed:", fbErr.response?.data || fbErr.message);
+      }
+    }
+
     if (error.response) {
       console.error(
         "[WhatsApp Service Error] Meta API error payload:",
@@ -89,7 +144,7 @@ async function sendWhatsAppTemplate(toPhone, otp) {
     } else {
       console.error("[WhatsApp Service Error]:", error.message);
     }
-    throw new Error(`Failed to send WhatsApp message: ${error.message}`);
+    throw new Error(`Failed to send WhatsApp message: ${error.response?.data?.error?.message || error.message}`);
   }
 }
 

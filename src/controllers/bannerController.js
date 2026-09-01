@@ -35,18 +35,10 @@ async function getBanners(req, res) {
   });
   try {
     const result = await db.query(
-      `SELECT b.*
+      `SELECT b.*, o.name AS offer_name
        FROM banners b
        LEFT JOIN offers o ON o.id = b.linked_offer_id
        WHERE b.is_active = TRUE
-         AND (
-           b.linked_offer_id IS NULL
-           OR (
-             o.is_active = TRUE
-             AND (o.start_date IS NULL OR o.start_date <= NOW())
-             AND (o.end_date IS NULL OR o.end_date >= NOW())
-           )
-         )
        ORDER BY b.id ASC`,
     );
     return res

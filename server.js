@@ -62,7 +62,9 @@ const ALLOWED_ORIGINS = process.env.ALLOWED_ORIGINS
     : ["http://localhost:5173", "http://localhost:4173"]; // vite dev + preview
 
 if (IS_PROD && ALLOWED_ORIGINS.length === 0) {
-  console.warn("[cors] NODE_ENV=production but ALLOWED_ORIGINS is not set — all browser origins will be blocked.");
+  console.warn(
+    "[cors] NODE_ENV=production but ALLOWED_ORIGINS is not set — all browser origins will be blocked.",
+  );
 }
 
 app.use(
@@ -70,7 +72,8 @@ app.use(
     origin: (origin, cb) => {
       // allow server-to-server / curl / same-origin requests (no Origin header)
       if (!origin) return cb(null, true);
-      if (ALLOWED_ORIGINS.includes(normalizeOrigin(origin))) return cb(null, true);
+      if (ALLOWED_ORIGINS.includes(normalizeOrigin(origin)))
+        return cb(null, true);
       console.warn(`[cors] blocked origin '${origin}'`);
       cb(new Error(`CORS: origin '${origin}' not allowed`));
     },
@@ -86,8 +89,14 @@ app.use(
 // Mounting with express.raw() here (before the global JSON parser)
 // ensures req.body is a Buffer when the webhook handler runs.
 // All other /api/orders routes go through express.json() normally.
-const { handleRazorpayWebhook } = require("./src/controllers/orderController.js");
-app.post("/api/orders/razorpay/webhook", express.raw({ type: "*/*" }), handleRazorpayWebhook);
+const {
+  handleRazorpayWebhook,
+} = require("./src/controllers/orderController.js");
+app.post(
+  "/api/orders/razorpay/webhook",
+  express.raw({ type: "*/*" }),
+  handleRazorpayWebhook,
+);
 
 // ── Body parsers with size caps ───────────────────────────────────
 app.use(express.json({ limit: "50kb" }));
@@ -123,7 +132,9 @@ app.get(["/logo2.png", "/logo.png", "/logo1.png", "/fav.png"], (req, res) => {
 
   // Fallback to ImageKit CDN if local asset is missing or unreadable
   const cdnFallbackUrl = `${LOGO_CDN_BASE}/${assetName === "fav.png" ? "fav.png" : "logo2.png"}`;
-  console.warn(`[logo-fallback] Local asset '${req.path}' not found on server — 302 redirecting to ImageKit CDN: ${cdnFallbackUrl}`);
+  console.warn(
+    `[logo-fallback] Local asset '${req.path}' not found on server — 302 redirecting to ImageKit CDN: ${cdnFallbackUrl}`,
+  );
   return res.redirect(302, cdnFallbackUrl);
 });
 
@@ -187,7 +198,9 @@ function getLanIp() {
 
 // ── Start ─────────────────────────────────────────────────────────
 const server = app.listen(PORT, HOST, async () => {
-  console.log(`NammaOorKaruvattuKadai server started (${IS_PROD ? "production" : "development"})`);
+  console.log(
+    `NammaOorKaruvattuKadai server started (${IS_PROD ? "production" : "development"})`,
+  );
   if (IS_PROD) {
     console.log(`Listening on port ${PORT}`);
   } else {
@@ -207,6 +220,4 @@ const server = app.listen(PORT, HOST, async () => {
   }
 });
 
-
 module.exports = app;
-
