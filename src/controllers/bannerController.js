@@ -15,8 +15,8 @@ function formatBanner(b) {
     id: b.id,
     title: b.title,
     subtitle: b.subtitle,
-    imageUrl: toPublicUrl(b.image_url),
-    videoUrl: toPublicUrl(b.video_url),
+    imageUrl: toPublicUrl(b.image_url) || null,
+    videoUrl: toPublicUrl(b.video_url) || null,
     isActive: b.is_active,
     createdAt: b.created_at,
     updatedAt: b.updated_at,
@@ -122,10 +122,13 @@ async function createBanner(req, res) {
         .status(400)
         .json({ success: false, message: "title is required" });
     }
-    if (!imageUrl) {
+    const cleanImageUrl = imageUrl ? String(imageUrl).trim() || null : null;
+    const cleanVideoUrl = videoUrl ? String(videoUrl).trim() || null : null;
+
+    if (!cleanImageUrl && !cleanVideoUrl) {
       return res
         .status(400)
-        .json({ success: false, message: "imageUrl or imageFile is required" });
+        .json({ success: false, message: "An image or video is required" });
     }
 
     const result = await db.query(
@@ -134,8 +137,8 @@ async function createBanner(req, res) {
       [
         title.trim(),
         subtitle || null,
-        imageUrl,
-        videoUrl || null,
+        cleanImageUrl,
+        cleanVideoUrl,
         isActive ?? true,
       ],
     );
@@ -207,30 +210,47 @@ async function updateBanner(req, res) {
       );
     }
 
+    const nextImageUrl = req.files?.imageFile?.[0]
+      ? imageUrl
+      : imageUrl !== undefined
+        ? (imageUrl ? String(imageUrl).trim() || null : null)
+        : oldImageUrl;
+    const nextVideoUrl = req.files?.videoFile?.[0]
+      ? videoUrl
+      : videoUrl !== undefined
+        ? (videoUrl ? String(videoUrl).trim() || null : null)
+        : oldVideoUrl;
+
+    if (!nextImageUrl && !nextVideoUrl) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Banner must have an image or video" });
+    }
+
     const result = await db.query(
       `UPDATE banners SET
          title      = COALESCE($1, title),
          subtitle   = COALESCE($2, subtitle),
-         image_url  = COALESCE($3, image_url),
-         video_url  = COALESCE($4, video_url),
+         image_url  = $3,
+         video_url  = $4,
          is_active  = COALESCE($5, is_active),
          updated_at = NOW()
        WHERE id = $6 RETURNING *`,
       [
         title || null,
         subtitle !== undefined ? subtitle : null,
-        imageUrl || null,
-        videoUrl !== undefined ? videoUrl : null,
+        nextImageUrl,
+        nextVideoUrl,
         isActive !== undefined ? isActive : null,
         id,
       ],
     );
 
-    // Delete old Supabase files only if they were actually replaced
-    if (imageUrl && oldImageUrl && imageUrl !== oldImageUrl) {
+    // Delete old storage files if replaced or cleared
+    if (oldImageUrl && nextImageUrl !== oldImageUrl) {
       await deleteFromImageKit(oldImageUrl);
     }
-    if (videoUrl && oldVideoUrl && videoUrl !== oldVideoUrl) {
+    if (oldVideoUrl && nextVideoUrl !== oldVideoUrl) {
       await deleteFromImageKit(oldVideoUrl);
     }
 

@@ -29,7 +29,7 @@ const uploadRoute = require("./src/routes/uploadRoute.js");
 const notificationRoute = require("./src/routes/notificationRoute.js");
 const locationRoute = require("./src/routes/locationRoute.js");
 const sitemapRoute = require("./src/routes/sitemapRoute.js");
-const whatsappRoute = require("./src/routes/whatsappRoutes.js");
+// const whatsappRoute = require("./src/routes/whatsappRoutes.js"); // PAUSED: Meta WhatsApp integration paused
 const customerVideoRoute = require("./src/routes/customerVideoRoute.js");
 const newsletterRoute = require("./src/routes/newsletterRoute.js");
 const { maintenanceGuard } = require("./src/middleware/maintenance.js");
@@ -141,9 +141,15 @@ app.get(["/logo2.png", "/logo.png", "/logo1.png", "/fav.png"], (req, res) => {
 // ── Sitemap — mounted at root before /api routes, no auth ─────────
 app.use("/sitemap.xml", sitemapRoute);
 
-// ── WhatsApp Webhook & API Routes ─────────────────────────────────
-// Must be mounted before maintenanceGuard to always be active
-app.use("/api/whatsapp", whatsappRoute);
+// ── WhatsApp Webhook & API Routes (PAUSED — using Google Sign-In only) ──
+// Must be mounted before maintenanceGuard to always be active when re-enabled.
+// app.use("/api/whatsapp", whatsappRoute);
+app.use("/api/whatsapp", (req, res) => {
+  return res.status(503).json({
+    success: false,
+    message: "WhatsApp integration is temporarily paused.",
+  });
+});
 
 // ── Maintenance mode guard (runs before all API routes, skips auth + settings) ──
 app.use("/api", maintenanceGuard);

@@ -8,11 +8,18 @@ const OTP_TEMPLATE = process.env.WHATSAPP_OTP_TEMPLATE || process.env.WHATSAPP_O
 const WHATSAPP_API_VERSION = process.env.WHATSAPP_API_VERSION || "v21.0";
 const WHATSAPP_OTP_LANGUAGE = process.env.WHATSAPP_OTP_LANGUAGE || "en";
 
+// PAUSED: Meta WhatsApp OTP is temporarily paused in favour of Google Sign-In.
+// Re-enable by setting WHATSAPP_OTP_PAUSED = false (or removing this guard)
+// and restoring the env var assertion below.
+const WHATSAPP_OTP_PAUSED = true;
+
+/* --- Paused while Meta WhatsApp OTP is disabled ---
 if (!WHATSAPP_PHONE_NUMBER_ID || !WHATSAPP_ACCESS_TOKEN) {
   throw new Error(
     "FATAL: WHATSAPP_PHONE_NUMBER_ID and WHATSAPP_ACCESS_TOKEN env vars must be set"
   );
 }
+-------------------------------------------------- */
 
 const WHATSAPP_API_URL = `https://graph.facebook.com/${WHATSAPP_API_VERSION}/${WHATSAPP_PHONE_NUMBER_ID}/messages`;
 
@@ -36,6 +43,9 @@ function normalizePhoneNumber(phone) {
  * Sends a template WhatsApp message to a phone number using Meta Cloud API
  */
 async function sendWhatsAppTemplate(toPhone, otp) {
+  if (WHATSAPP_OTP_PAUSED) {
+    throw new Error("WhatsApp OTP service is temporarily paused");
+  }
   const normalizedPhone = normalizePhoneNumber(toPhone);
 
   if (process.env.NODE_ENV !== "production") {
@@ -152,6 +162,9 @@ async function sendWhatsAppTemplate(toPhone, otp) {
  * Generates a 6-digit OTP, hashes it, sends it via WhatsApp, and returns the hash and message ID.
  */
 async function generateAndSendOtp(phone) {
+  if (WHATSAPP_OTP_PAUSED) {
+    throw new Error("WhatsApp OTP service is temporarily paused");
+  }
   // Generate a random 6-digit OTP as a string
   const otp = String(crypto.randomInt(100000, 999999));
   
