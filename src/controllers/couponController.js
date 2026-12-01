@@ -4,6 +4,7 @@ const db = require("../config/db.js");
 //                 min_order, max_uses, max_uses_per_user, expiry_date, usage_count,
 //                 description, is_active, created_at, updated_at
 function formatCoupon(c) {
+  const isExpired = c.expiry_date ? new Date(c.expiry_date) < new Date() : false;
   return {
     id: c.id,
     code: c.code,
@@ -16,9 +17,9 @@ function formatCoupon(c) {
     usageCount: parseInt(c.usage_count),
     expiryDate: c.expiry_date,
     description: c.description,
-    isActive: c.is_active,
+    isActive: c.is_active && !isExpired,
     showOnHomepage: c.show_on_homepage ?? false,
-    isExpired: c.expiry_date ? new Date(c.expiry_date) < new Date() : false,
+    isExpired,
     isExhausted: c.max_uses !== null && parseInt(c.usage_count) >= c.max_uses,
     createdAt: c.created_at,
     updatedAt: c.updated_at
@@ -43,6 +44,12 @@ async function validateCoupon(req, res) {
   }
 
   try {
+    // Auto-deactivate any expired coupons
+    await db.query(
+      `UPDATE coupons SET is_active = FALSE, updated_at = NOW()
+       WHERE is_active = TRUE AND expiry_date IS NOT NULL AND expiry_date < NOW()`
+    );
+
     const result = await db.query(
       `SELECT * FROM coupons WHERE code = $1 AND is_active = TRUE`, [code]
     );
@@ -122,6 +129,11 @@ async function getAllCoupons(req, res) {
   const adminId = req.user?.id || "unknown";
   console.log(`[coupon/get-all] REQUEST | admin: ${adminId}`);
   try {
+    // Auto-deactivate any expired coupons in the database
+    await db.query(
+      `UPDATE coupons SET is_active = FALSE, updated_at = NOW()
+       WHERE is_active = TRUE AND expiry_date IS NOT NULL AND expiry_date < NOW()`
+    );
     const result = await db.query(`SELECT * FROM coupons ORDER BY created_at DESC`);
     console.log(`[coupon/get-all] STATUS 200 | count: ${result.rows.length} | codes: [${result.rows.map(r => r.code).join(", ")}]`);
     return res.json({ success: true, coupons: result.rows.map(formatCoupon) });
@@ -320,6 +332,11 @@ async function deleteCoupon(req, res) {
 async function getPublicCoupons(req, res) {
   console.log(`[coupon/get-public] REQUEST — fetching public coupons`);
   try {
+    // Auto-deactivate any expired coupons
+    await db.query(
+      `UPDATE coupons SET is_active = FALSE, updated_at = NOW()
+       WHERE is_active = TRUE AND expiry_date IS NOT NULL AND expiry_date < NOW()`
+    );
     const result = await db.query(
       `SELECT * FROM coupons
        WHERE is_active = TRUE

@@ -22,6 +22,30 @@ function castValue(key, val) {
 async function getSettings(req, res) {
   console.log({ route: "GET /api/settings", status: "fetching all settings" });
   try {
+    // Auto-disable announcement if its owning offer has expired or is inactive
+    const ownerRes = await db.query(
+      `SELECT s.value AS owner_id, o.is_active, o.start_date, o.end_date
+       FROM settings s
+       LEFT JOIN offers o ON CAST(o.id AS TEXT) = s.value
+       WHERE s.key = 'announcement_offer_owner' AND s.value IS NOT NULL AND s.value != ''`
+    );
+
+    if (ownerRes.rows.length > 0) {
+      const { is_active, start_date, end_date } = ownerRes.rows[0];
+      const now = new Date();
+      const isExpiredOrInactive =
+        is_active === false ||
+        is_active === null ||
+        (end_date && new Date(end_date) < now) ||
+        (start_date && new Date(start_date) > now);
+
+      if (isExpiredOrInactive) {
+        await db.query(`UPDATE settings SET value = 'false', updated_at = NOW() WHERE key = 'announcementEnabled'`);
+        await db.query(`UPDATE settings SET value = '', updated_at = NOW() WHERE key = 'announcement_offer_owner'`);
+        console.log("Auto-disabled announcement bar because owning offer has expired or is inactive");
+      }
+    }
+
     const result = await db.query(`SELECT key, value FROM settings ORDER BY key ASC`);
     const settings = {};
     result.rows.forEach(r => { settings[r.key] = castValue(r.key, r.value); });

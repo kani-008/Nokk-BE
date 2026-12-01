@@ -23,8 +23,31 @@ async function getBtextByBanner(req, res) {
     return res.status(400).json({ success: false, message: "bannerId query param is required" });
   }
   try {
+    // Auto-deactivate any btext overlays whose linked offers have expired or ended
+    await db.query(
+      `UPDATE btext bt
+       SET is_active = FALSE, updated_at = NOW()
+       FROM offers o
+       WHERE bt.linked_offer_id = o.id
+         AND bt.is_active = TRUE
+         AND (o.is_active = FALSE OR (o.end_date IS NOT NULL AND o.end_date < NOW()) OR (o.start_date IS NOT NULL AND o.start_date > NOW()))`
+    );
+
     const result = await db.query(
-      `SELECT * FROM btext WHERE banner_id = $1 AND is_active = TRUE ORDER BY bt_id ASC`,
+      `SELECT bt.*
+       FROM btext bt
+       LEFT JOIN offers o ON o.id = bt.linked_offer_id
+       WHERE bt.banner_id = $1
+         AND bt.is_active = TRUE
+         AND (
+           bt.linked_offer_id IS NULL
+           OR (
+             o.is_active = TRUE
+             AND (o.start_date IS NULL OR o.start_date <= NOW())
+             AND (o.end_date IS NULL OR o.end_date >= NOW())
+           )
+         )
+       ORDER BY bt.bt_id ASC`,
       [bannerId]
     );
     console.log({ route: "GET /api/btext", bannerId, status: 200, count: result.rows.length });
@@ -41,6 +64,14 @@ async function getBtextByBanner(req, res) {
 async function getAllBtext(req, res) {
   console.log({ route: "GET /api/btext/all", status: "fetching all btext" });
   try {
+    await db.query(
+      `UPDATE btext bt
+       SET is_active = FALSE, updated_at = NOW()
+       FROM offers o
+       WHERE bt.linked_offer_id = o.id
+         AND bt.is_active = TRUE
+         AND (o.is_active = FALSE OR (o.end_date IS NOT NULL AND o.end_date < NOW()) OR (o.start_date IS NOT NULL AND o.start_date > NOW()))`
+    );
     const result = await db.query(`SELECT * FROM btext ORDER BY banner_id ASC, bt_id ASC`);
     console.log({ route: "GET /api/btext/all", status: 200, count: result.rows.length });
     return res.status(200).json({ success: true, btexts: result.rows.map(formatBtext) });
@@ -61,6 +92,14 @@ async function getBtextForBanner(req, res) {
     return res.status(400).json({ success: false, message: "bannerId query param is required" });
   }
   try {
+    await db.query(
+      `UPDATE btext bt
+       SET is_active = FALSE, updated_at = NOW()
+       FROM offers o
+       WHERE bt.linked_offer_id = o.id
+         AND bt.is_active = TRUE
+         AND (o.is_active = FALSE OR (o.end_date IS NOT NULL AND o.end_date < NOW()) OR (o.start_date IS NOT NULL AND o.start_date > NOW()))`
+    );
     const result = await db.query(
       `SELECT * FROM btext WHERE banner_id = $1 ORDER BY bt_id ASC`,
       [bannerId]
